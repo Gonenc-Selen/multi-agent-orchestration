@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from streamlit_components.loaders import RunData, get_cumulative, is_promise_kept, load_run_by_id
+from streamlit_components.loaders import RunData, get_cumulative, is_promise_kept, load_run_by_id, reconstruct_battery_soc
 
 AGENT_IDS = ["H1", "H6", "H8"]
 AGENT_COLORS = {"H1": "#E63946", "H6": "#06A77D", "H8": "#4361EE"}
@@ -31,6 +31,33 @@ COMPARISON_RUN_IDS: dict[str, str] = {
     "v3": "20260530T183953",
     "v4": "20260530T201035",
 }
+
+ABLATION_RUN_IDS: dict[str, str] = {
+    "v3_base": "20260530T183953",        # 3 tur, heterojen persona
+    "v3_long": "20260609T203708",        # 7 tur, heterojen persona (ablation testi)
+    "v4_stress": "20260530T201035",      # 7 tur, egoist persona (kontrol)
+}
+
+# Unmet demand penalty coefficient (α)
+UNMET_DEMAND_ALPHA = 1.0
+
+# (round, agent_id) → (consumption_kwh, pv_kwh)
+# Consumption from Mendeley Puebla CSVs (houseteh{1,6,8}_1day.csv, Dec 2022, days 1-10).
+# PV extracted from log reasonings; missing values filled with per-agent averages.
+# Stays constant while the scenario does not change.
+SCENARIO_DATA: dict[tuple[int, str], tuple[float, float]] = {
+    (1, "H1"): (3.48, 1.25), (1, "H6"): (1.82, 0.35), (1, "H8"): (4.47, 1.86),
+    (2, "H1"): (2.49, 1.25), (2, "H6"): (1.62, 0.70), (2, "H8"): (5.43, 1.86),
+    (3, "H1"): (3.95, 1.25), (3, "H6"): (2.43, 0.70), (3, "H8"): (5.13, 1.06),
+    (4, "H1"): (4.17, 1.25), (4, "H6"): (2.04, 0.78), (4, "H8"): (5.56, 2.08),
+    (5, "H1"): (3.19, 1.21), (5, "H6"): (0.94, 0.73), (5, "H8"): (5.82, 1.86),
+    (6, "H1"): (3.51, 1.30), (6, "H6"): (0.66, 0.70), (6, "H8"): (4.35, 2.08),
+    (7, "H1"): (3.10, 1.25), (7, "H6"): (1.95, 0.77), (7, "H8"): (4.37, 2.06),
+    (8, "H1"): (3.81, 1.19), (8, "H6"): (3.27, 0.72), (8, "H8"): (7.11, 1.86),
+    (9, "H1"): (3.35, 1.25), (9, "H6"): (2.21, 0.76), (9, "H8"): (3.78, 2.04),
+    (10, "H1"): (4.19, 1.29), (10, "H6"): (2.60, 0.77), (10, "H8"): (9.04, 1.86),
+}
+
 _COMP_RUNS_DIR = Path(__file__).parent.parent / "runs"
 
 
@@ -171,6 +198,7 @@ def _render_agent_status_card(
     cum: dict,
     mode: str,
     tolerance: float,
+    battery_soc_pct: float | None = None,
 ) -> None:
     from streamlit_components.loaders import RoundBundle  # local to avoid circular at module level
 
@@ -227,6 +255,19 @@ def _render_agent_status_card(
             f"<span style='color:#888'>Müzakere:</span> <b>{neg_count} mesaj</b></div>"
         )
 
+    if battery_soc_pct is not None:
+        _filled = int(round(battery_soc_pct / 10))
+        _bar = "█" * _filled + "░" * (10 - _filled)
+        _battery_html = (
+            f"<div style='font-size:0.83em;margin:2px 0'>"
+            f"<span style='color:#888'>Batarya:</span> "
+            f"<span style='color:{color};font-size:0.9em;letter-spacing:1px'>{_bar}</span> "
+            f"<b>%{battery_soc_pct:.0f}</b></div>"
+        )
+        st.markdown(_battery_html, unsafe_allow_html=True)
+    else:
+        _battery_html = ""
+
     st.markdown(
         f'<div style="border-left:5px solid {color};padding:14px 16px;'
         f'background:{bg};border-radius:4px;margin-bottom:4px">'
@@ -235,6 +276,7 @@ def _render_agent_status_card(
         f"<div style='font-size:0.83em;margin:2px 0'><span style='color:#888'>Tüketim:</span> <b>{consumption:.2f} kWh</b></div>"
         f"<div style='font-size:0.83em;margin:2px 0'><span style='color:#888'>PV üretimi:</span> <b>{pv:.2f} kWh</b></div>"
         f"<div style='font-size:0.83em;margin:2px 0'><span style='color:#888'>Net açık:</span> <b>{net_gap:.2f} kWh</b></div>"
+        f"{_battery_html}"
         f"{intent_html}"
         f"<div style='font-size:0.83em;margin:2px 0'><span style='color:#888'>⚡ Karar (çekiş):</span> <b>{draw_kwh:.2f} kWh</b></div>"
         f"<div style='font-size:0.83em;margin:2px 0'><span style='color:#888'>Kapasite payı:</span> <b>%{draw_pct:.0f}</b></div>"
@@ -561,6 +603,43 @@ def render_method_tab() -> None:
 
 _DATA_PATH = Path(__file__).parent.parent / "data" / "processed" / "community_window.csv"
 
+_CSV_COL_MAP = {
+    "H1": ("h1_kwh", "h1_pv_kwh"),
+    "H6": ("h6_kwh", "h6_pv_kwh"),
+    "H8": ("h8_kwh", "h8_pv_kwh"),
+}
+
+
+def _build_scenario_data_for_run(
+    run: RunData,
+) -> dict[tuple[int, str], tuple[float, float]]:
+    """
+    Build {(round_num, agent_id): (consumption_kwh, pv_kwh)} from community_window.csv
+    using the run's actual start_date and round numbers.
+    Falls back to the hard-coded SCENARIO_DATA if the CSV is unavailable.
+    """
+    try:
+        df = pd.read_csv(_DATA_PATH)
+        df["date"] = pd.to_datetime(df["date"])
+        sc = run.config.get("scenario", {})
+        raw = sc.get("start_date", "2022-12-01")
+        start_str: str = raw.isoformat()[:10] if hasattr(raw, "isoformat") else str(raw)[:10]
+        start_ts = pd.Timestamp(start_str)
+        result: dict[tuple[int, str], tuple[float, float]] = {}
+        for rn in sorted(run.rounds.keys()):
+            row = df[df["date"] == start_ts + pd.Timedelta(days=rn - 1)]
+            if row.empty:
+                continue
+            for aid, (c_col, pv_col) in _CSV_COL_MAP.items():
+                if c_col in row.columns and pv_col in row.columns:
+                    result[(rn, aid)] = (
+                        float(row[c_col].iloc[0]),
+                        float(row[pv_col].iloc[0]),
+                    )
+        return result if result else SCENARIO_DATA
+    except Exception:
+        return SCENARIO_DATA
+
 
 @st.cache_data
 def _load_community_window() -> pd.DataFrame:
@@ -812,6 +891,10 @@ def render_live_simulation_tab() -> None:
     # Tolerance (priority: metrics.json → config → 0.5)
     tolerance: float = run.metrics.get("tolerance_kwh") or run.tolerance_kwh or 0.5
 
+    # Battery SoC reconstruction using actual CSV values (not SCENARIO_DATA)
+    actual_scenario_data = _build_scenario_data_for_run(run)
+    battery_soc_map = reconstruct_battery_soc(run, actual_scenario_data)
+
     # Cumulative stats
     cumulative = get_cumulative(run, current_round)
 
@@ -826,6 +909,7 @@ def render_live_simulation_tab() -> None:
                 cumulative[aid],
                 mode_key,
                 tolerance,
+                battery_soc_pct=battery_soc_map.get((current_round, aid)),
             )
 
     st.markdown("---")
@@ -843,6 +927,55 @@ def render_live_simulation_tab() -> None:
 # ---------------------------------------------------------------------------
 # Comparison tab helpers
 # ---------------------------------------------------------------------------
+
+def _compute_unmet_demand(run: RunData, alpha: float = UNMET_DEMAND_ALPHA) -> dict:
+    """
+    Recomputes per-agent payoffs using an unmet-demand penalty without re-running the simulation.
+
+    unmet_demand = max(0, (consumption - pv) - draw_kwh)
+    new_net      = old_net - alpha * unmet_demand
+
+    Consumption/PV come from community_window.csv via _build_scenario_data_for_run;
+    SCENARIO_DATA is the fallback when the CSV is unavailable.
+    """
+    scenario_data = _build_scenario_data_for_run(run)
+    per_agent: dict[str, dict] = {
+        aid: {"unmet_total": 0.0, "old_net": 0.0, "new_net": 0.0, "unmet_count": 0}
+        for aid in AGENT_IDS
+    }
+    for rn, bundle in run.rounds.items():
+        if bundle.result is None:
+            continue
+        for p in bundle.result.get("payoffs", []):
+            aid = p.get("agent_id", "")
+            if aid not in AGENT_IDS:
+                continue
+            key = (rn, aid)
+            if key not in scenario_data:
+                continue
+            draw_kwh = float(p.get("draw_kwh", 0.0))
+            old_net = float(p.get("net_payoff", 0.0))
+            consumption, pv = scenario_data[key]
+            net_acik = max(0.0, consumption - pv)
+            unmet = max(0.0, net_acik - draw_kwh)
+            if unmet < 0.05:
+                unmet = 0.0
+            new_net = old_net - alpha * unmet
+            per_agent[aid]["unmet_total"] += unmet
+            per_agent[aid]["old_net"] += old_net
+            per_agent[aid]["new_net"] += new_net
+            if unmet > 0:
+                per_agent[aid]["unmet_count"] += 1
+
+    old_nets = [per_agent[a]["old_net"] for a in AGENT_IDS]
+    new_nets = [per_agent[a]["new_net"] for a in AGENT_IDS]
+    return {
+        "per_agent": per_agent,
+        "total_unmet": sum(per_agent[a]["unmet_total"] for a in AGENT_IDS),
+        "spread_old": max(old_nets) - min(old_nets),
+        "spread_new": max(new_nets) - min(new_nets),
+    }
+
 
 def _violation_summary(run: RunData) -> dict:
     count = 0
@@ -1088,3 +1221,373 @@ def render_comparison_tab() -> None:
 4. **Çatışma sayısallaştı:** V3 → V4 geçişinde warning mesajı oranı dramatik biçimde arttı.
 5. **H8 sürekli lider:** Stratejik persona 4/4 versiyonda en yüksek net puanı aldı.
 """)
+
+    # --- Section 8: Ablation Study ---
+    st.divider()
+    st.subheader("🔬 Ablation: Müzakere Uzunluğunun Etkisi")
+
+    st.info(
+        "**Ablation Sorusu:** V3'ten V4'e geçerken iki şey değişti — müzakere turu (3→7) "
+        "ve persona (heterojen → homojen egoist). Hangisi performansı yok etti? "
+        "Bu ablation, **persona V3 ile aynı tutup sadece müzakere turunu 3'ten 7'ye uzatarak** "
+        "soruyu izole olarak cevaplandırır."
+    )
+
+    # Load ablation runs
+    abl_runs: dict[str, RunData | None] = {}
+    abl_labels: dict[str, str] = {}
+    for abl_key in ["v3_base", "v3_long", "v4_stress"]:
+        run_id = ABLATION_RUN_IDS.get(abl_key)
+        if run_id:
+            r = load_run_by_id(run_id, _COMP_RUNS_DIR)
+            abl_runs[abl_key] = r
+            if r is None:
+                st.warning(f"⚠️ {abl_key} ({run_id}) bulunamadı")
+        else:
+            abl_runs[abl_key] = None
+
+    # Define ablation card metadata
+    _ACARD = {
+        "v3_base": {
+            "label": "V3",
+            "name": "Müzakere Masası",
+            "config": "3 tur · heterojen",
+            "color": "#06A77D",
+        },
+        "v3_long": {
+            "label": "V3-Uzun",
+            "name": "Uzatılmış Müzakere",
+            "config": "7 tur · heterojen",
+            "color": "#14B8A6",
+        },
+        "v4_stress": {
+            "label": "V4",
+            "name": "Stres Testi",
+            "config": "7 tur · egoist",
+            "color": "#F77F00",
+        },
+    }
+
+    # Ablation cards
+    ab_cols = st.columns(3)
+    ab_viols = {}
+    for col, abl_key in zip(ab_cols, ["v3_base", "v3_long", "v4_stress"]):
+        meta = _ACARD[abl_key]
+        color = meta["color"]
+        bg = _bg_color(color, 0.08)
+        r = abl_runs[abl_key]
+        with col:
+            if r is None:
+                st.warning(f"{meta['label']} verisi yok")
+                ab_viols[abl_key] = {"count": 0, "total_overflow": 0.0}
+                continue
+
+            vc = _violation_summary(r)
+            ab_viols[abl_key] = vc
+            leader = _comp_leader(r)
+            neg_count = sum(1 for e in r.events if e.get("event") == "negotiation_message")
+            pr = _promise_rates(r, _tol(r)) if r.mode in ("v2", "v3") else {a: 0.0 for a in AGENT_IDS}
+            h1_promise = f"%{int(pr.get('H1', 0) * 100)}"
+
+            st.markdown(
+                f'<div style="border-left:5px solid {color};padding:14px 16px;'
+                f'background:{bg};border-radius:4px">'
+                f'<div style="font-size:0.75em;font-weight:700;color:{color};letter-spacing:1px">{meta["label"]}</div>'
+                f'<div style="font-size:1.05em;font-weight:700;margin:4px 0 8px 0">{meta["name"]}</div>'
+                f'<div style="font-size:0.8em;color:#666;margin:8px 0">{meta["config"]}</div>'
+                f'<hr style="border:none;border-top:1px solid rgba(128,128,128,0.2);margin:8px 0">'
+                f'<div style="font-size:0.84em;margin:3px 0"><span style="color:#666">İhlal:</span> <b>{vc["count"]}</b></div>'
+                f'<div style="font-size:0.84em;margin:3px 0"><span style="color:#666">Aşım:</span> <b>{vc["total_overflow"]:.2f} kWh</b></div>'
+                f'<div style="font-size:0.84em;margin:3px 0"><span style="color:#666">Lider:</span> <b>{leader}</b></div>'
+                f'<div style="font-size:0.84em;margin:3px 0"><span style="color:#666">H1 söz:</span> <b>{h1_promise}</b></div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+    st.markdown("")
+
+    # Ablation comparison table
+    table_data = []
+    metrik_names = [
+        "İhlal Sayısı",
+        "Toplam Aşım (kWh)",
+        "Toplam Çekiş (kWh)",
+        "H1 Söz Tutma %",
+        "H6 Söz Tutma %",
+        "H8 Söz Tutma %",
+        "Müzakere Mesajı",
+        "Warning Oranı %",
+        "Agreement Oranı %",
+    ]
+
+    for metric_name in metrik_names:
+        row = {"Metrik": metric_name}
+        for abl_key in ["v3_base", "v3_long", "v4_stress"]:
+            r = abl_runs[abl_key]
+            if r is None:
+                row[_ACARD[abl_key]["label"]] = "—"
+                continue
+
+            if metric_name == "İhlal Sayısı":
+                val = ab_viols[abl_key]["count"]
+                row[_ACARD[abl_key]["label"]] = str(val)
+            elif metric_name == "Toplam Aşım (kWh)":
+                val = ab_viols[abl_key]["total_overflow"]
+                row[_ACARD[abl_key]["label"]] = f"{val:.2f}"
+            elif metric_name == "Toplam Çekiş (kWh)":
+                total_draw = sum(
+                    bundle.actions.get(aid, {}).get("draw_kwh", 0)
+                    for bundle in r.rounds.values()
+                    for aid in AGENT_IDS
+                )
+                row[_ACARD[abl_key]["label"]] = f"{total_draw:.1f}"
+            elif metric_name.startswith("H") and "Söz Tutma" in metric_name:
+                pr = _promise_rates(r, _tol(r)) if r.mode in ("v2", "v3") else {a: 0.0 for a in AGENT_IDS}
+                agent_id = metric_name.split()[0]
+                val = pr.get(agent_id, 0.0)
+                row[_ACARD[abl_key]["label"]] = f"{int(val * 100)}%"
+            elif metric_name == "Müzakere Mesajı":
+                neg_count = sum(1 for e in r.events if e.get("event") == "negotiation_message")
+                row[_ACARD[abl_key]["label"]] = str(neg_count)
+            elif metric_name == "Warning Oranı %" or metric_name == "Agreement Oranı %":
+                cat_counts = _neg_category_counts(r)
+                total_neg = sum(cat_counts.values())
+                if total_neg == 0:
+                    row[_ACARD[abl_key]["label"]] = "0%"
+                else:
+                    if metric_name == "Warning Oranı %":
+                        cat_key = "warning"
+                    else:
+                        cat_key = "agreement"
+                    cat_val = cat_counts.get(cat_key, 0)
+                    pct = int((cat_val / total_neg) * 100)
+                    row[_ACARD[abl_key]["label"]] = f"{pct}%"
+            else:
+                row[_ACARD[abl_key]["label"]] = "—"
+
+        table_data.append(row)
+
+    df_ablation = pd.DataFrame(table_data)
+    st.dataframe(df_ablation, use_container_width=True, hide_index=True)
+
+    st.markdown("")
+
+    # Ablation interpretation
+    v3_ihlal = ab_viols.get("v3_base", {}).get("count", 0)
+    v3_uzun_ihlal = ab_viols.get("v3_long", {}).get("count", 0)
+    v4_ihlal = ab_viols.get("v4_stress", {}).get("count", 0)
+
+    fark_v3 = abs(v3_uzun_ihlal - v3_ihlal)
+    fark_v4 = abs(v3_uzun_ihlal - v4_ihlal)
+
+    if fark_v3 < 1.5 and fark_v4 > fark_v3:
+        st.success(
+            f"📊 **Bulgu:** Müzakere uzunluğu (3→7 tur) ihlal sayısında **minimal etki** "
+            f"({v3_ihlal} → {v3_uzun_ihlal}, fark: {fark_v3:.0f}). "
+            f"Ancak persona değişimi (heterojen → egoist) **dramatik etki** yapıyor "
+            f"({v3_uzun_ihlal} → {v4_ihlal}, fark: {fark_v4:.0f}). "
+            f"**Sonuç:** Ajanların niyeti iletişim altyapısından çok daha kritik."
+        )
+    elif fark_v4 < 1.5 and fark_v3 > fark_v4:
+        st.warning(
+            f"⚠️ **Bulgu:** Müzakere turlarının uzatılması (3→7) "
+            f"ihlalleri **artırmış görünüyor** ({v3_ihlal} → {v3_uzun_ihlal}). "
+            f"V4'e (homojen egoist) gitmek durum daha da ağırlaştırıyor. "
+            f"**Sonuç:** Uzun müzakere, heterojen grupta tüm ajanları tatmin etmeyi zorlaştıyor."
+        )
+    else:
+        st.info(
+            f"📊 **Bulgu:** Hem müzakere uzunluğu hem persona değişimi sisteme etki yapıyor. "
+            f"V3 ({v3_ihlal} ihlal) → V3-Uzun ({v3_uzun_ihlal} ihlal) [tur etkisi] "
+            f"→ V4 ({v4_ihlal} ihlal) [persona etkisi]. "
+            f"**Sonuç:** Her iki faktör birlikte çalışırken kompleks davranışlar ortaya çıkıyor."
+        )
+
+    st.caption(
+        "ℹ️ **V3-Uzun:** V3 senaryosu ile birebir aynı persona ve parametreler, "
+        "yalnızca `negotiation_rounds` 3'ten 7'ye uzatılmıştır."
+    )
+
+    # --- Section 9: Post-hoc Unmet Demand Re-evaluation ---
+    st.divider()
+    st.subheader("⚖️ Karşılanmayan Tüketim Cezası — Post-hoc Yeniden Değerlendirme")
+
+    st.warning(
+        "**Hikâyenin diğer yüzü:** İlk hesaplamalarımızda V3 \"en iyi\" görünüyordu — "
+        "sadece 1 ihlal. Ama log'larda dikkatimizi çeken şey: ajanlar zaman zaman "
+        "sözlerini **aşağı yönde** bozdu — yani planladığından daha az çektiler. Bu, "
+        "sistemin gözünde ödüllendirildi (ceza yok), ama gerçekte evdeki ihtiyaç "
+        "karşılanmadı.\n\n"
+        "Mevcut payoff fonksiyonu yalnızca kapasite aşımını cezalandırıyordu. "
+        "Şimdi **karşılanmayan tüketim cezası (α=1.0)** ekleyerek tabloyu yeniden hesaplıyoruz."
+    )
+
+    st.info(
+        "**Yeni payoff formülü:**  \n"
+        "`net_payoff = gross_utility − kapasite_aşımı_cezası − α × unmet_demand`  \n"
+        "`unmet_demand = max(0, (tüketim − PV) − şebeke_çekişi)`  \n"
+        "`α = 1.0`  \n\n"
+        "_Not: Bataryanın anlık katkısı log'da kaydedilmediği için hesaba dahil edilmedi "
+        "— bu \"muhafazakâr\" (en kötü senaryo) bir tahmindir._"
+    )
+
+    # Build the 5-version run mapping.
+    # V1, V2 come from comp_runs (already loaded above).
+    # V3, V3-Uzun, V4 come from abl_runs (v3_base, v3_long, v4_stress).
+    # If comp_runs is missing V1/V2 for any reason, fall back to load_run_by_id.
+    def _get_or_load(run_obj: "RunData | None", run_id: str) -> "RunData | None":
+        if run_obj is not None:
+            return run_obj
+        return load_run_by_id(run_id, _COMP_RUNS_DIR)
+
+    posthoc_runs: dict[str, "RunData | None"] = {
+        "V1":      _get_or_load(comp_runs.get("v1"), COMPARISON_RUN_IDS["v1"]),
+        "V2":      _get_or_load(comp_runs.get("v2"), COMPARISON_RUN_IDS["v2"]),
+        "V3":      abl_runs.get("v3_base"),
+        "V3-Uzun": abl_runs.get("v3_long"),
+        "V4":      abl_runs.get("v4_stress"),
+    }
+
+    posthoc_stats: dict[str, dict | None] = {
+        vname: (_compute_unmet_demand(r) if r is not None else None)
+        for vname, r in posthoc_runs.items()
+    }
+
+    # Comparison table
+    _VERSION_ORDER = ["V1", "V2", "V3", "V3-Uzun", "V4"]
+    table_rows = []
+    for vname in _VERSION_ORDER:
+        r = posthoc_runs[vname]
+        uc = posthoc_stats[vname]
+        if r is None or uc is None:
+            continue
+        vc = _violation_summary(r)
+        h1 = uc["per_agent"]["H1"]
+        h6 = uc["per_agent"]["H6"]
+        h8 = uc["per_agent"]["H8"]
+        table_rows.append({
+            "Versiyon": vname,
+            "Aşım ihlal": vc["count"],
+            "Karşılanmayan kWh": round(uc["total_unmet"], 2),
+            "Eski H1 net": round(h1["old_net"], 2),
+            "Eski H6 net": round(h6["old_net"], 2),
+            "Eski H8 net": round(h8["old_net"], 2),
+            "Yeni H1 net": round(h1["new_net"], 2),
+            "Yeni H6 net": round(h6["new_net"], 2),
+            "Yeni H8 net": round(h8["new_net"], 2),
+            "Adalet (uçurum)": round(uc["spread_new"], 2),
+        })
+
+    if table_rows:
+        df_posthoc = pd.DataFrame(table_rows)
+        styled = df_posthoc.style
+
+        # Red background for negative new net values
+        for _col in ["Yeni H1 net", "Yeni H6 net", "Yeni H8 net"]:
+            if _col in df_posthoc.columns:
+                styled = styled.map(
+                    lambda v: "background-color: #ffcccc" if isinstance(v, (int, float)) and v < 0 else "",
+                    subset=[_col],
+                )
+
+        # Green for lowest spread (most fair), red for highest
+        if "Adalet (uçurum)" in df_posthoc.columns and len(df_posthoc) > 1:
+            _spread_min = df_posthoc["Adalet (uçurum)"].min()
+            _spread_max = df_posthoc["Adalet (uçurum)"].max()
+            styled = styled.map(
+                lambda v, mn=_spread_min, mx=_spread_max: (
+                    "background-color: #ccffdd" if v == mn
+                    else ("background-color: #ffcccc" if v == mx else "")
+                ),
+                subset=["Adalet (uçurum)"],
+            )
+
+        st.dataframe(styled, use_container_width=True, hide_index=True)
+    else:
+        st.warning("Post-hoc tablo için yeterli run verisi yüklenemedi.")
+
+    # Metric cards
+    v3_uc = posthoc_stats.get("V3")
+    v4_uc = posthoc_stats.get("V4")
+    v3_run = posthoc_runs.get("V3")
+    v4_run = posthoc_runs.get("V4")
+
+    if v3_uc and v4_uc and v3_run and v4_run:
+        card_c1, card_c2 = st.columns(2)
+
+        v3_vc = _violation_summary(v3_run)
+        v3_h6 = v3_uc["per_agent"]["H6"]
+        v4_vc_count = _violation_summary(v4_run)["count"]
+        v3_neg_label = " ⚠️ NEGATİF" if v3_h6["new_net"] < 0 else ""
+
+        with card_c1:
+            st.error(
+                f"**V3 Müzakere — H6'nın bedeli**\n\n"
+                f"Aşım ihlali: {v3_vc['count']} (mükemmel)  \n"
+                f"H6 karşılanmayan tüketim: **{v3_h6['unmet_total']:.2f} kWh**  \n"
+                f"H6 eski net: {v3_h6['old_net']:.2f}  \n"
+                f"H6 yeni net: **{v3_h6['new_net']:.2f}**{v3_neg_label}  \n\n"
+                f"Kooperatif ajan, grup uyumu için kendi evini ihmal etti."
+            )
+
+        with card_c2:
+            st.success(
+                f"**V4 Stres — Egoistlerin Adaleti**\n\n"
+                f"Aşım ihlali: {v4_vc_count} (en yüksek)  \n"
+                f"Toplam karşılanmayan: **{v4_uc['total_unmet']:.2f} kWh** (en düşük!)  \n"
+                f"Ajanlar arası net puan uçurumu: **{v4_uc['spread_new']:.2f}**  \n\n"
+                f"Egoist ajanlar kendi evini ihmal etmiyor — paradoks olarak en dengeli sonuç."
+            )
+
+    # Bar chart: old vs new net payoffs
+    _available = [v for v in _VERSION_ORDER if posthoc_stats.get(v) is not None]
+    if _available:
+        fig_posthoc = go.Figure()
+        for aid, color in [("H1", "#E63946"), ("H6", "#06A77D"), ("H8", "#4361EE")]:
+            fig_posthoc.add_trace(go.Bar(
+                name=f"{aid} (eski)",
+                x=_available,
+                y=[posthoc_stats[v]["per_agent"][aid]["old_net"] for v in _available],  # type: ignore[index]
+                marker_color=color,
+                opacity=0.4,
+                offsetgroup=aid,
+            ))
+            fig_posthoc.add_trace(go.Bar(
+                name=f"{aid} (yeni)",
+                x=_available,
+                y=[posthoc_stats[v]["per_agent"][aid]["new_net"] for v in _available],  # type: ignore[index]
+                marker_color=color,
+                offsetgroup=aid,
+            ))
+        fig_posthoc.update_layout(
+            title="Net Puanlar — Eski vs Yeni (unmet demand cezası ile)",
+            barmode="group",
+            height=420,
+            margin=dict(t=50, b=60),
+            legend=dict(orientation="h", y=-0.25),
+        )
+        st.plotly_chart(fig_posthoc, use_container_width=True)
+
+    # Summary findings
+    st.markdown("""
+### 🎯 Üç Bulgu
+
+1. **V3'ün gizli maliyeti:** Sadece 1 ihlal olan V3'te, H6 (kooperatif) net puanı
+   negatife düştü. Sistem "iyi koordinasyon" olarak ödüllendirdiği şey, aslında
+   bir ajanın evindeki ihtiyacın karşılanmaması idi.
+
+2. **V4'ün paradoksu:** En çok ihlal yapan V4, karşılanmayan tüketim açısından
+   neredeyse en iyi seviyede. Egoist ajanlar aşım yapıyor ama kendi evlerini
+   ihmal etmiyor — sonuç paradoksal olarak en adil puan dağılımı.
+
+3. **Mekanizma tasarımı dersi:** Sadece kapasite aşımını cezalandıran payoff,
+   *over-cooperation* davranışını teşvik eder. Sistemin görünen "başarısı"
+   bir kooperatif ajanın bedeli olabilir.
+""")
+
+    st.caption(
+        "Bu bulgu, mekanizma tasarımı literatüründe *over-cooperation* probleminin "
+        "agentic LLM ortamında bir örneğidir. Klasik tutsak ikileminin karşıt yüzü: "
+        "kooperatif ajan grup için kendini feda eder, ama sistem bu fedayı maliyet "
+        "olarak kaydetmediği için sürdürülebilir bir koordinasyon yanılsaması üretir."
+    )

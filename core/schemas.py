@@ -106,6 +106,8 @@ class AgentPayoff(BaseModel):
     gross_utility: float
     share_bonus: float
     penalty: float
+    unmet_demand_kwh: float = 0.0
+    unmet_demand_penalty: float = 0.0
     net_payoff: float
 
 

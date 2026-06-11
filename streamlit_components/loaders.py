@@ -202,3 +202,67 @@ def list_all_runs(runs_dir: Path) -> list[RunData]:
 
 def filter_runs_by_mode(runs: list[RunData], mode: str) -> list[RunData]:
     return [r for r in runs if r.mode == mode]
+
+
+_BATTERY_EFFICIENCY = 0.9
+_BATTERY_INITIAL_SOC = 0.5
+
+
+def reconstruct_battery_soc(
+    run: RunData,
+    scenario_data: dict[tuple[int, str], tuple[float, float]],
+) -> dict[tuple[int, str], float]:
+    """
+    Reconstructs end-of-round battery SoC for each agent using the same rules as core/agent.py.
+
+    Update order per round (mirrors _update_agents in round_engine.py):
+      1. Charge:    actual = min(store_kwh, (1-soc)*cap)
+                    soc += actual * EFFICIENCY / cap  →  clamp to 1.0
+      2. Discharge: only if pv + draw_kwh < consumption
+                    needed = consumption - pv - draw_kwh
+                    actual = min(needed, soc * cap * EFFICIENCY)
+                    soc -= actual / (cap * EFFICIENCY)  →  clamp to 0.0
+
+    Initial SoC is 50% (hard-coded in core/agent.py, not from scenario.yaml).
+    Capacities read from run.config["scenario"]["households"][aid]["battery_capacity_kwh"].
+    Consumption and PV come from scenario_data — pass SCENARIO_DATA from renderers.py.
+
+    Returns {(round_num, agent_id): end_of_round_soc_percent (0–100)}.
+    """
+    _eff = _BATTERY_EFFICIENCY
+    households = run.config.get("scenario", {}).get("households", {})
+    capacities: dict[str, float] = {
+        aid: float(households.get(aid, {}).get("battery_capacity_kwh", 10.0))
+        for aid in AGENT_IDS
+    }
+
+    soc: dict[str, float] = {aid: _BATTERY_INITIAL_SOC for aid in AGENT_IDS}
+    result: dict[tuple[int, str], float] = {}
+
+    for rn in sorted(run.rounds.keys()):
+        bundle = run.rounds[rn]
+        for aid in AGENT_IDS:
+            cap = capacities[aid]
+            action = bundle.actions.get(aid, {})
+            store_kwh = float(action.get("store_kwh", 0.0))
+            draw_kwh = float(action.get("draw_kwh", 0.0))
+            consumption, pv = scenario_data.get((rn, aid), (0.0, 0.0))
+
+            # Step 1: charge
+            available_cap = (1.0 - soc[aid]) * cap
+            actual_store = min(store_kwh, available_cap)
+            soc[aid] += (actual_store * _eff) / cap
+            soc[aid] = min(1.0, soc[aid])
+
+            # Step 2: auto-discharge only if pv + draw_kwh cannot cover consumption
+            energy_in = pv + draw_kwh
+            if energy_in < consumption:
+                needed = consumption - energy_in
+                available_energy = soc[aid] * cap * _eff
+                actual_discharge = min(needed, available_energy)
+                soc[aid] -= actual_discharge / (cap * _eff)
+                soc[aid] = max(0.0, soc[aid])
+
+            result[(rn, aid)] = round(soc[aid] * 100, 1)
+
+    return result

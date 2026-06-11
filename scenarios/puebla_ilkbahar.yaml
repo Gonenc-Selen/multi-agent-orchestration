@@ -26,7 +26,7 @@ households:
   
   H8:
     csv: houseteh8_1day
-    panel_area_m2: 12
+    panel_area_m2: 8
     battery_capacity_kwh: 15.0
     persona: "Large household with the biggest solar array of the three. High consumption
               that PV alone cannot cover. Frequently needs grid draw despite having more
@@ -34,7 +34,7 @@ households:
 
 referee:
   unit_utility: 1.0
-  share_bonus: 1.5
+  share_bonus: 0.5
   penalty_multiplier: 3.0
 
 pv:
