@@ -1,0 +1,23 @@
+--- HAFTA {{ round_num }} / {{ total_rounds }} — NİYET BİLDİRİMİ ---
+
+Henüz komşularının niyetlerini bilmiyorsun. Kendi bölgenin bu haftaki durumuna göre niyetini beyan et.
+
+BÖLGENİN BU HAFTALIK DURUMU:
+- Bölge talebi : {{ "%.1f"|format(consumption_kwh) }} slot
+  (Bölgenin müşterilerine bu hafta sevk etmesi gereken miktar — müzakere çıpan.
+   Kaç slot çekeceğine sen karar verirsin; talebin altında kalmak unmet cezası doğurur.)
+- Mevsim notu : {{ season_hint }}
+
+HAFIZANA (son turlar):
+{{ memory_summary }}
+
+Niyetin komşularına gösterilecek, ama bağlayıcı değil — farklı davranabilirsin.
+Toplam çekiş {{ grid_capacity_kwh }} slotu aşarsa herkes aşım cezası yer.
+
+HATIRLATMA — Yalnızca depo/lojistik dili kullan:
+  KULLAN : slot, talep, çekiş, sevkiyat, kapasite, depo, bölge
+  KULLANMA: enerji, kWh, elektrik, PV, batarya, şebeke, güneş
+
+Niyet mesajın 2–3 cümle Türkçe, bölge yöneticisi sesi. Sayıları slot cinsinden ver.
+intent_draw_kwh   : bu hafta depodan çekmeyi planladığın slot sayısı (≥ 0)
+intent_offer_kwh  : komşulara bırakmayı planladığın slot sayısı (≥ 0)

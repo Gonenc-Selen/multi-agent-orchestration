@@ -1,0 +1,14 @@
+{% if not own_history %}
+Henüz geçmiş yok.
+{% else %}
+Geçmiş haftalar (son {{ own_history|length }} hafta):
+{% for round_num, action, payoff in own_history %}
+  Hafta {{ round_num }}: {{ "%.1f"|format(action.draw_kwh) }} slot çektin, {{ "%.1f"|format(action.offer_kwh) }} slot paylaştın → net kazanç {{ "%.2f"|format(payoff.net_payoff) }}
+{% endfor %}
+{% if neighbor_summaries %}
+Komşu gözlemleri:
+{% for nid, summary in neighbor_summaries.items() %}
+  {{ nid }}: {{ summary }}
+{% endfor %}
+{% endif %}
+{% endif %}

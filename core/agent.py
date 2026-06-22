@@ -18,7 +18,7 @@ from core.schemas import (
 
 logger = logging.getLogger(__name__)
 
-_PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
+_DEFAULT_PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 _DEFAULT_REASONING = "Default action: LLM call failed after retries."
 _DEFAULT_INTENT_MESSAGE = "Bugünkü tüketimimi karşılamak için şebekeden çekiş yapmayı planlıyorum."
 _DEFAULT_NEG_MESSAGE = "Bu turda şebeke kapasitesini aşmamak için birlikte dengeli hareket edelim."
@@ -36,6 +36,7 @@ class HouseholdAgent:
         persona: str,
         llm_client: LLMClient,
         tolerance_kwh: float = 0.5,
+        prompts_dir: str | Path | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.panel_area_m2 = panel_area_m2
@@ -44,8 +45,9 @@ class HouseholdAgent:
         self.persona = persona
         self.memory = MemoryManager(agent_id=agent_id, tolerance_kwh=tolerance_kwh)
         self._llm = llm_client
+        resolved_dir = Path(prompts_dir) if prompts_dir is not None else _DEFAULT_PROMPTS_DIR
         self._jinja_env = Environment(
-            loader=FileSystemLoader(str(_PROMPTS_DIR)),
+            loader=FileSystemLoader(str(resolved_dir)),
             trim_blocks=True,
             lstrip_blocks=True,
         )

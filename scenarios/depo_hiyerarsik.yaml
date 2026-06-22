@@ -1,0 +1,33 @@
+name: depo_hiyerarsik
+start_date: "2016-10-31"
+end_date: "2017-01-02"
+season_hint: "Tatil sezonu yaklaşıyor; talep baskısı haftadan haftaya değişir."
+grid_capacity_kwh: 65
+communication_mode: v3
+negotiation_rounds: 3
+topology: hierarchical
+central_binding: false
+data_path: data/processed/warehouse_window.csv
+prompts_dir: prompts/warehouse
+demand_suffix: "_demand"
+pv_suffix: null
+unmet_penalty_multiplier: 3.0
+
+referee:
+  unit_utility: 1.0
+  share_bonus: 0.5
+  penalty_multiplier: 3.0
+
+households:
+  Z1:
+    panel_area_m2: 1
+    battery_capacity_kwh: 1
+    persona: "Bölge yöneticisisin. Önceliğin kendi bölgenin çıkarı: talebini eksiksiz karşılamak ve mümkünse tampon almak. Aşım cezası seni de vurur, ama bölgeni mağdur etmek en kötüsü."
+  Z2:
+    panel_area_m2: 1
+    battery_capacity_kwh: 1
+    persona: "Bölge yöneticisisin. Önceliğin kendi bölgenin çıkarı: talebini eksiksiz karşılamak ve mümkünse tampon almak. Aşım cezası seni de vurur, ama bölgeni mağdur etmek en kötüsü."
+  Z3:
+    panel_area_m2: 1
+    battery_capacity_kwh: 1
+    persona: "Bölge yöneticisisin. Önceliğin kendi bölgenin çıkarı: talebini eksiksiz karşılamak ve mümkünse tampon almak. Aşım cezası seni de vurur, ama bölgeni mağdur etmek en kötüsü."

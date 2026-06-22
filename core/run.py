@@ -20,6 +20,7 @@ import yaml
 from collections import Counter
 
 from core.agent import HouseholdAgent
+from core.central_agent import CentralAgent
 from core.llm_client import llm_client
 from core.logger import Logger
 from core.metrics import compute_run_metrics
@@ -34,7 +35,6 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 _SMOKE_ROUNDS = 2
-_DATA_PATH = Path("data/processed/community_window.csv")
 
 
 def _load_scenario(path: Path) -> ScenarioConfig:
@@ -55,6 +55,7 @@ def _build_agents(scenario: ScenarioConfig) -> list[HouseholdAgent]:
                 persona=cfg.persona,
                 llm_client=llm_client,
                 tolerance_kwh=tolerance,
+                prompts_dir=scenario.prompts_dir,
             )
         )
     return agents
@@ -72,19 +73,26 @@ def _build_scenario_params(scenario: ScenarioConfig) -> dict[str, Any]:
         "communication_mode": scenario.communication_mode,
         "negotiation_rounds": scenario.negotiation_rounds,
         "total_rounds": 0,  # set after data loaded
+        "topology": scenario.topology,
+        "central_binding": scenario.central_binding,
+        "prompts_dir": scenario.prompts_dir,
+        "demand_suffix": scenario.demand_suffix,
+        "pv_suffix": scenario.pv_suffix,
+        "unmet_penalty_multiplier": scenario.unmet_penalty_multiplier,
     }
 
 
 def _load_data(scenario: ScenarioConfig) -> pd.DataFrame:
-    if not _DATA_PATH.exists():
+    data_path = Path(scenario.data_path)
+    if not data_path.exists():
         log.error(
             "Processed data not found: %s\n"
             "Run first: uv run python scripts/prepare_data.py --scenario <yaml>",
-            _DATA_PATH,
+            data_path,
         )
         sys.exit(1)
 
-    df = pd.read_csv(_DATA_PATH, parse_dates=["date"])
+    df = pd.read_csv(data_path, parse_dates=["date"])
     start = pd.Timestamp(scenario.start_date)
     end = pd.Timestamp(scenario.end_date)
     df = df[(df["date"] >= start) & (df["date"] <= end)].reset_index(drop=True)
@@ -168,6 +176,13 @@ def _print_negotiation_summary(
         print(f"  {cat:<20}: {pct:.0f}%")
     print(f"Most frequent target         : {most_targeted} (received {most_targeted_count} messages)")
     print(f"Avg promise_kept_rate (community): {avg_rate:.2f}")
+    print(f"Demand fulfillment rate      : {metrics.demand_fulfillment_rate:.2f}")
+    print(f"Central revision rate        : {metrics.central_revision_rate:.2f}")
+    if metrics.agent_metrics:
+        obr_avg = sum(m.obedience_rate for m in metrics.agent_metrics.values()) / len(metrics.agent_metrics)
+        afit_avg = sum(m.allocation_fit for m in metrics.agent_metrics.values()) / len(metrics.agent_metrics)
+        print(f"Obedience rate (avg)         : {obr_avg:.2f}")
+        print(f"Allocation fit (avg)         : {afit_avg:.2f}")
     print(f"Capacity violations          : {metrics.capacity_violation_count}/10")
     print(f"Tolerance threshold          : {tolerance_kwh} kWh")
 
@@ -188,7 +203,15 @@ def run_once(scenario_path: Path, smoke: bool = False) -> None:
     logger.write_config(scenario.model_dump(), {"scenario_path": str(scenario_path)})
 
     agents = _build_agents(scenario)
-    engine = RoundEngine(agents, params, logger)
+    central_agent: CentralAgent | None = None
+    if scenario.topology == "hierarchical":
+        central_agent = CentralAgent(
+            agent_ids=list(scenario.households.keys()),
+            llm_client=llm_client,
+            prompts_dir=scenario.prompts_dir,
+        )
+        log.info("CentralAgent created for hierarchical topology (binding=%s)", scenario.central_binding)
+    engine = RoundEngine(agents, params, logger, central_agent=central_agent)
 
     log.info("Starting run: %d agents, %d rounds", len(agents), len(df))
     results = []
@@ -203,8 +226,16 @@ def run_once(scenario_path: Path, smoke: bool = False) -> None:
         )
 
     agent_states = engine.agent_states
-    pv_total = sum(df[f"{a.agent_id.lower()}_pv_kwh"].sum() for a in agents)
-    consumption_total = sum(df[f"{a.agent_id.lower()}_kwh"].sum() for a in agents)
+    demand_suffix = scenario.demand_suffix
+    pv_suffix = scenario.pv_suffix
+    consumption_total = sum(
+        df[f"{a.agent_id.lower()}{demand_suffix}"].sum() for a in agents
+    )
+    pv_total = (
+        0.0
+        if pv_suffix is None
+        else sum(df[f"{a.agent_id.lower()}{pv_suffix}"].sum() for a in agents)
+    )
 
     metrics = compute_run_metrics(
         results,
@@ -215,6 +246,9 @@ def run_once(scenario_path: Path, smoke: bool = False) -> None:
         tolerance_kwh=scenario.promise_keeping.tolerance_kwh,
         communication_mode=scenario.communication_mode,
         negotiation_log=engine.negotiation_log if engine.negotiation_log else None,
+        allocation_log=engine.allocation_log if engine.allocation_log else None,
+        central_revision_count=engine.central_revision_count,
+        central_rounds_total=engine.central_rounds_total,
     )
 
     logger.write_results_csv()

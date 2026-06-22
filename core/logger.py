@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from core.schemas import AgentAction, AgentIntent, NegotiationMessage, RoundResult, RunMetrics
+from core.schemas import AgentAction, AgentIntent, Allocation, NegotiationMessage, RoundResult, RunMetrics
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +88,21 @@ class Logger:
             row[f"{p.agent_id.lower()}_offer_kwh"] = p.offer_kwh
             row[f"{p.agent_id.lower()}_net_payoff"] = p.net_payoff
             row[f"{p.agent_id.lower()}_penalty"] = p.penalty
+            row[f"{p.agent_id.lower()}_unmet_kwh"] = p.unmet_demand_kwh
         self._round_rows.append(row)
+
+    def log_allocation(self, round_num: int, allocation: Allocation, final: bool = True) -> None:
+        self._write(
+            {
+                "event": "central_allocation",
+                "ts": _now(),
+                "round": round_num,
+                "final": final,
+                "total_allocated": round(sum(allocation.allocations.values()), 2),
+                "allocations": allocation.allocations,
+                "rationale": allocation.rationale,
+            }
+        )
 
     def log_battery_clip(
         self, round_num: int, agent_id: str, requested: float, actual: float

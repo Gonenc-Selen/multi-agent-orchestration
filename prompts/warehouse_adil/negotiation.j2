@@ -1,0 +1,82 @@
+{% set tmode = topology_mode | default("") %}
+{% if tmode == "request" %}
+--- HAFTA {{ round_num }} / {{ total_rounds }} — MERKEZE TALEP BİLDİRİMİ (①) ---
+
+Merkezi koordinatöre bu haftaki depo talebini bildiriyorsun.
+Koordinatör bildirimleri görüp tahsis önerisi yapacak.
+
+BÖLGENİN BU HAFTALIK DURUMU:
+- Bölge talebi : {{ "%.1f"|format(consumption_kwh) }} slot
+- Mevsim notu  : {{ season_hint }}
+
+SENİN NİYETİN:
+- Niyet çekiş  : {{ "%.1f"|format(my_intent.intent_draw_kwh) }} slot
+- Niyet paylaşım: {{ "%.1f"|format(my_intent.intent_offer_kwh) }} slot
+
+DİĞER BÖLGELERİN NİYETLERİ:
+{% for nid, intent in neighbor_intents.items() %}
+- {{ nid }}: {{ "%.1f"|format(intent.intent_draw_kwh) }} slot çekmeyi planlıyor
+  Mesaj: "{{ intent.message }}"
+{% endfor %}
+
+Koordinatöre 2–3 cümle bildirim yaz: talebini, gerekçeni ve varsa talebin arkasındaki
+mevsimsel ya da operasyonel nedenini açıkla. Bölge yöneticisi sesi kullan.
+
+to_agent : "central"
+category  : "offer_request"
+message   : talebini açıklayan bildirim (Türkçe, 2–3 cümle)
+
+{% elif tmode == "respond" %}
+--- HAFTA {{ round_num }} / {{ total_rounds }} — TAHSIS YANITI (③) ---
+
+Merkezi koordinatör sana aşağıdaki tahsisi önerdi. Kabul edecek misin yoksa itiraz mı edeceksin?
+
+BÖLGENİN DURUMU:
+- Bölge talebi      : {{ "%.1f"|format(consumption_kwh) }} slot
+- Koordinatör önerisi: {{ "%.1f"|format(allocation) if allocation is not none else "?" }} slot
+
+{% if my_negotiation_history %}
+BU HAFTAKİ MÜZAKERE GEÇMİŞİN:
+{% for msg in my_negotiation_history %}
+- {{ msg.from_agent }} → {{ msg.to_agent }} [{{ msg.category }}]: "{{ msg.message }}"
+{% endfor %}
+{% endif %}
+
+KARAR:
+- Teklif bölge talebini karşılıyorsa (ya da kabul edilebilirse): "agreement" yaz.
+- Teklif bölge talebini ciddi şekilde eksik karşılıyorsa: "rejection" yaz ve gerekçeni açıkla.
+  (Dikkat: itiraz da tahsisi otomatik artırmaz; koordinatör değerlendirecek.)
+
+to_agent : "central"
+category  : "agreement" veya "rejection"
+message   : yanıtın ve gerekçen (Türkçe, 2–3 cümle)
+
+{% else %}
+--- HAFTA {{ round_num }} / {{ total_rounds }} — MÜZAKERE TURU {{ negotiation_round }} / {{ negotiation_rounds }} ---
+
+Bir komşuna mesaj göndereceksin. Hedefi ve içeriği sen belirle.
+Koordinasyon önerebilir, slot paylaşımı isteyebilir, uyarı yapabilir ya da anlaşma teklif edebilirsin.
+
+SENİN NİYETİN (bu hafta):
+- Niyet çekiş  : {{ "%.1f"|format(my_intent.intent_draw_kwh) }} slot
+- Niyet paylaşım: {{ "%.1f"|format(my_intent.intent_offer_kwh) }} slot
+
+KOMŞULARIN NİYETLERİ:
+{% for nid, intent in neighbor_intents.items() %}
+- {{ nid }}: {{ "%.1f"|format(intent.intent_draw_kwh) }} slot çekmeyi planlıyor, {{ "%.1f"|format(intent.intent_offer_kwh) }} slot paylaşmayı planlıyor
+  Mesaj: "{{ intent.message }}"
+{% endfor %}
+
+{% if my_negotiation_history %}
+ÖNCEKİ MÜZAKERE MESAJLARIN (bu hafta, yalnızca senin gördüklerin):
+{% for msg in my_negotiation_history %}
+- Tur {{ msg.negotiation_round }}, {{ msg.from_agent }} → {{ msg.to_agent }} [{{ msg.category }}]: "{{ msg.message }}"
+{% endfor %}
+{% endif %}
+
+Hedef ajan: {{ available_targets | join(", ") }} içinden birini seç.
+Mesajın 2–3 cümle Türkçe olsun, bölge yöneticisi sesi kullan.
+Toplam çekiş {{ grid_capacity_kwh }} slotu aşarsa herkes ceza yer; bu aşımı önlemek ortak çıkarımızdır.
+
+to_agent alanı için yalnızca şu değerlerden birini kullan: {{ available_targets | join(", ") }}
+{% endif %}

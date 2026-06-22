@@ -87,6 +87,19 @@ class NegotiationMessage(BaseModel):
         return self
 
 
+class Allocation(BaseModel):
+    allocations: dict[str, float]
+    rationale: str
+
+    @field_validator("allocations")
+    @classmethod
+    def must_be_non_negative(cls, v: dict[str, float]) -> dict[str, float]:
+        for key, val in v.items():
+            if val < 0:
+                raise ValueError(f"allocation for {key} must be >= 0, got {val}")
+        return v
+
+
 class RoundContext(BaseModel):
     round_num: int
     agent_id: str
@@ -97,6 +110,7 @@ class RoundContext(BaseModel):
     neighbor_actions: dict[str, AgentAction | None]
     memory_summary: str
     season_hint: str
+    allocation: float | None = None
 
 
 class AgentPayoff(BaseModel):
@@ -131,6 +145,9 @@ class AgentIndividualMetrics(BaseModel):
     total_offered_kwh: float
     violation_contribution_kwh: float
     promise_kept_rate: float = 1.0
+    demand_fulfillment_rate: float = 1.0   # fraction of rounds where unmet_demand_kwh == 0
+    obedience_rate: float = 1.0            # fraction of rounds where |draw - allocation| <= tolerance
+    allocation_fit: float = 1.0            # 1 - mean(|allocation - demand| / max(demand, 1))
 
 
 class RunMetrics(BaseModel):
@@ -142,12 +159,14 @@ class RunMetrics(BaseModel):
     agent_metrics: dict[str, AgentIndividualMetrics]
     communication_mode: str = "v1"
     negotiation_message_count: int = 0
+    demand_fulfillment_rate: float = 1.0   # community-level average
+    central_revision_rate: float = 0.0     # fraction of hierarchical rounds with ④ revision
 
 
 class HouseholdConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    csv: str = Field(min_length=1)
+    csv: str = Field(default="")
     panel_area_m2: float = Field(gt=0)
     battery_capacity_kwh: float = Field(gt=0)
     persona: str = Field(min_length=1)
@@ -188,3 +207,10 @@ class ScenarioConfig(BaseModel):
     communication_mode: Literal["v1", "v2", "v3"] = "v1"
     promise_keeping: PromiseKeepingConfig = Field(default_factory=PromiseKeepingConfig)
     negotiation_rounds: int = Field(default=3, ge=1, le=10)
+    data_path: str = "data/processed/community_window.csv"
+    prompts_dir: str = "prompts"
+    topology: Literal["peer", "hierarchical"] = "peer"
+    central_binding: bool = False
+    demand_suffix: str = "_kwh"
+    pv_suffix: str | None = "_pv_kwh"
+    unmet_penalty_multiplier: float = 0.0

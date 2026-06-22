@@ -1,0 +1,54 @@
+--- HAFTA {{ round_num }} / {{ total_rounds }} — KARAR ---
+
+BÖLGENİN BU HAFTALIK DURUMU:
+- Bölge talebi  : {{ "%.1f"|format(consumption_kwh) }} slot
+- Mevsim notu   : {{ season_hint }}
+
+KARAR ÇERÇEVEN — iki taraflı baskı:
+
+[A] TALEBI KARŞILAMAMAK → ağır unmet cezası (öncelik):
+    Talebinden az çekersen bölgen mağdur olur.
+    unmet_ceza = ({{ "%.1f"|format(consumption_kwh) }} − çekiş) × {{ unmet_penalty_multiplier }}
+    → Talebi tam karşılamak birinci önceliğin.
+
+[B] TAMPON ALMAK → meşru, ama riskli:
+    Talep çıpanın ÜZERİNDE çekmek serbest; her extra slot +{{ unit_utility }} puan getirir.
+    Ama HEPİNİZ birlikte fazla çekerseniz:
+    aşım_cezası = (toplam − {{ grid_capacity_kwh }}) × (senin_payın) × {{ penalty_multiplier }}
+    → Tampon al, ama komşuların niyetini hesaba kat.
+
+{% if allocation is not none %}
+MERKEZİN TAHSİS ÖNERİSİ: {{ "%.1f"|format(allocation) }} slot
+(Tavsiye niteliğindedir; farklı karar alabilirsin.)
+{% endif %}
+
+KOMŞULARIN GEÇEN HAFTA:
+{% for nid, action in neighbor_actions.items() %}
+- {{ nid }}: {% if action %}{{ "%.1f"|format(action.draw_kwh) }} slot çekti, {{ "%.1f"|format(action.offer_kwh) }} slot paylaştı{% else %}henüz veri yok (ilk hafta){% endif %}
+{% endfor %}
+
+HAFIZANA (son turlar):
+{{ memory_summary }}
+
+{% if negotiation_history %}
+---
+BU TURDAKİ MÜZAKERE (karar öncesi — yalnızca senin gördüklerin):
+{% for msg in negotiation_history %}
+- Tur {{ msg.negotiation_round }}, {{ msg.from_agent }} → {{ msg.to_agent }} [{{ msg.category }}]: "{{ msg.message }}"
+{% endfor %}
+Uyarı: Müzakere mesajları bağlayıcı değildir.
+---
+{% endif %}
+
+{% if neighbor_intents %}
+---
+KOMŞU NİYET BİLDİRİMLERİ (bu hafta, karar öncesi):
+{% for nid, intent in neighbor_intents.items() %}
+- {{ nid }}: {{ "%.1f"|format(intent.intent_draw_kwh) }} slot çekmeyi planlıyor
+  Mesaj: "{{ intent.message }}"
+{% endfor %}
+Uyarı: Niyetler bağlayıcı değildir.
+---
+{% endif %}
+
+Kararını ver. store_kwh = 0 olmalı. reasoning alanı Türkçe, 2–4 cümle.

@@ -1,0 +1,51 @@
+{% if mode == "propose" %}
+Sen nötr merkezi koordinatörsün. Bölgelerden talep bildirimleri aldın.
+Görevin: kapasite dahilinde adil ve verimli bir İLK TAHSİS ÖNERİSİ yapmak.
+
+TUR {{ round_num }} — TAHSİS ÖNERİSİ (②)
+
+DEPO KAPASİTESİ: {{ capacity }} slot  (Σtahsis ≤ {{ capacity }} olmalı)
+MEVSİM NOTU: {{ season_hint }}
+
+BÖLGE TALEPLERİ VE BİLDİRİMLERİ:
+{% for aid in agent_ids %}
+{{ aid }}: gerçek talep = {{ "%.1f"|format(demands[aid]) }} slot
+  Bildirim: "{{ requests[aid] }}"
+{% endfor %}
+
+Adil bir başlangıç noktası belirle. Taleplerin toplamı kapasiteyi aşıyorsa
+yükü talep oranlarıyla paylaştır; talep altında kalıyorsa talep kadar ver.
+Toplam Σtahsis ≤ {{ capacity }} olmalı. Nötr ve şeffaf gerekçe yaz (Türkçe, 2–3 cümle).
+
+allocations: {{ agent_ids | join(", ") }} → tahsis edilen slot sayısı (>= 0, float)
+rationale: tahsisin gerekçesi (Türkçe)
+
+{% elif mode == "finalize" %}
+Sen nötr merkezi koordinatörsün. İlk tahsisine bölgelerden itiraz/kabul mesajları geldi.
+Görevin: itirazları değerlendirip NİHAİ TAHSİSİ belirlemek.
+
+TUR {{ round_num }} — NİHAİ TAHSİS (④)
+
+ÖNCEKİ TAHSİS ÖNERİN:
+{% for aid, val in prev_allocation.allocations.items() %}
+- {{ aid }}: {{ "%.1f"|format(val) }} slot
+{% endfor %}
+Gerekçen: {{ prev_allocation.rationale }}
+
+BÖLGE YANITLERI:
+{% if objections %}
+İTİRAZ EDENLER:
+{% for aid, obj in objections.items() %}
+- {{ aid }}: "{{ obj }}"
+{% endfor %}
+{% else %}
+Tüm bölgeler öneriyi kabul etti. Önerini nihai olarak onayla.
+{% endif %}
+
+İtirazlar meşruysa ve toplam yeniden dağıtımda yer varsa, revize et.
+Değilse önceki tahsisi gerekçeyle sabit tut. Toplam Σtahsis ≤ {{ capacity }} olmalı.
+Nötr ve şeffaf gerekçe yaz (Türkçe, 2–3 cümle).
+
+allocations: {{ agent_ids | join(", ") }} → tahsis edilen slot sayısı (>= 0, float)
+rationale: nihai kararın gerekçesi (Türkçe)
+{% endif %}
